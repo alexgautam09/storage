@@ -13,6 +13,11 @@
   let asyEngineVersion = '';
   const MAX_ASY_FILE_BYTES = 300000;
   const MAX_DIFFICULTY = 12;
+  // Problems bundled with the site (problems-data.json). They are loaded on
+  // every visit, so they never disappear when the browser forgets its storage.
+  const SEED_URL = 'problems-data.json';
+  const SEED_ID_PREFIX = 'combi-';
+  const DELETED_KEY = 'problem-vault-deleted-v1';
 
   // Extra per-problem fields (beyond the original archive format).
   const EXTRA_FIELDS = [
@@ -94,6 +99,42 @@
   function isValidProblem(item) {
     return item && typeof item === 'object' && typeof item.id === 'string' &&
       typeof item.title === 'string' && typeof item.statement === 'string';
+  }
+
+  function loadDeletedIds() {
+    try { return new Set(JSON.parse(localStorage.getItem(DELETED_KEY) || '[]')); } catch (_error) { return new Set(); }
+  }
+
+  function rememberDeleted(id) {
+    const deleted = loadDeletedIds();
+    deleted.add(id);
+    try { localStorage.setItem(DELETED_KEY, JSON.stringify([...deleted])); } catch (_error) { /* ignore */ }
+  }
+
+  async function loadSeedProblems() {
+    try {
+      const response = await fetch(`${SEED_URL}?v=${Date.now()}`, { cache: 'no-store' });
+      if (!response.ok) return;
+      const parsed = await response.json();
+      const incoming = Array.isArray(parsed) ? parsed : parsed.problems;
+      if (!Array.isArray(incoming)) return;
+      const seeds = incoming.filter(isValidProblem).map(normalizeProblem);
+      const seedIds = new Set(seeds.map((problem) => problem.id));
+      const deleted = loadDeletedIds();
+      // Drop bundled problems that are no longer in the data file (unless edited).
+      const kept = problems.filter((problem) => !(problem.id.startsWith(SEED_ID_PREFIX) && !problem.userEdited && !seedIds.has(problem.id)));
+      const byId = new Map(kept.map((problem) => [problem.id, problem]));
+      seeds.forEach((seed) => {
+        if (deleted.has(seed.id)) return;
+        const existing = byId.get(seed.id);
+        if (!existing || !existing.userEdited) byId.set(seed.id, seed);
+      });
+      problems = [...byId.values()];
+      saveProblems();
+      render();
+    } catch (error) {
+      console.warn('Could not load the bundled problems:', error);
+    }
   }
 
   function saveProblems() {
@@ -805,6 +846,7 @@
     return {
       ...existing,
       ...extras,
+      userEdited: true,
       id,
       title: $('titleInput').value.trim(),
       source: $('sourceInput').value.trim(),
@@ -1046,6 +1088,7 @@
     const hint = problem?.hints?.find((item) => item.id === activeHintId);
     if (!problem || !hint || !window.confirm(`Delete “${hint.title || 'this hint'}”? This cannot be undone unless you have a backup.`)) return;
     problem.hints = problem.hints.filter((item) => item.id !== activeHintId);
+    problem.userEdited = true;
     problem.updatedAt = new Date().toISOString();
     if (saveProblems()) { render(); openDetail(problem.id); showToast('Hint deleted.'); }
   });
@@ -1191,6 +1234,7 @@
   $('deleteProblemBtn').addEventListener('click', () => {
     const problem = problems.find((item) => item.id === activeProblemId);
     if (!problem || !window.confirm(`Delete “${problem.title}”? This cannot be undone unless you have a backup.`)) return;
+    rememberDeleted(activeProblemId);
     problems = problems.filter((item) => item.id !== activeProblemId);
     saveProblems();
     elements.detail.hidden = true;
@@ -1219,4 +1263,5 @@
 
   injectUi();
   render();
+  loadSeedProblems();
 })();
