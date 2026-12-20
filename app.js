@@ -12,6 +12,15 @@
   let asyEnginePromise = null;
   let asyEngineVersion = '';
   const MAX_ASY_FILE_BYTES = 300000;
+  const MAX_DIFFICULTY = 12;
+
+  // Extra per-problem fields (beyond the original archive format).
+  const EXTRA_FIELDS = [
+    { key: 'answer', label: 'Answer', rows: 2, placeholder: 'Final answer, if there is one.' },
+    { key: 'discussion', label: 'Discussion', rows: 5, placeholder: 'Discussion notes about the problem.' },
+    { key: 'solutionLinks', label: 'Other solution links', rows: 3, placeholder: 'One link per line.' },
+    { key: 'curator', label: 'Curator', rows: 0, placeholder: 'Who added this problem.' }
+  ];
 
   const elements = {
     home: $('homeView'), list: $('problemList'), empty: $('emptyState'), noResults: $('noResults'),
@@ -20,13 +29,22 @@
     newPuid: $('newPuidInput'), newHyperlink: $('newHyperlinkInput'),
     editor: $('editorOverlay'), detail: $('detailOverlay'), hintDetail: $('hintDetailView'), form: $('problemForm'),
     importFile: $('importFile'), hintsEditor: $('hintsEditor'),
-    asyFilesInput: $('asyFilesInput'), asyFilesList: $('asyFilesList')
+    asyFilesInput: $('asyFilesInput'), asyFilesList: $('asyFilesList'),
+    difficulty: null
   };
 
   function makeId() {
     return (window.crypto && crypto.randomUUID)
       ? crypto.randomUUID()
       : `p-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+  }
+
+  function hasDifficulty(problem) {
+    return problem.difficulty !== '' && problem.difficulty != null && !Number.isNaN(Number(problem.difficulty));
+  }
+
+  function difficultyValue(problem) {
+    return hasDifficulty(problem) ? Number(problem.difficulty) : null;
   }
 
   function normalizeHint(hint, index) {
@@ -47,8 +65,10 @@
       : (typeof problem.hints === 'string' && problem.hints.trim()
         ? [normalizeHint(problem.hints, 0)]
         : []);
+    const extras = Object.fromEntries(EXTRA_FIELDS.map((field) => [field.key, typeof problem[field.key] === 'string' ? problem[field.key] : '']));
     return {
       ...problem,
+      ...extras,
       status: problem.status === 'Working' ? 'Trying' : (['To solve', 'Trying', 'Solved', 'Archived'].includes(problem.status) ? problem.status : 'To solve'),
       topics: Array.isArray(problem.topics) ? problem.topics.filter((topic) => typeof topic === 'string') : [],
       hints,
@@ -419,15 +439,24 @@
     const status = elements.status.value;
     const topic = elements.topic.value;
     const sort = elements.sort.value;
+    const difficulty = elements.difficulty ? elements.difficulty.value : 'all';
     const filtered = problems.filter((problem) => {
       const hintText = (problem.hints || []).map((hint) => [hint.title, hint.keywords, hint.content].join(' ')).join(' ');
-      const haystack = [problem.title, problem.source, problem.year, problem.statement, problem.ideas, problem.walkthrough, problem.solution, hintText, ...(problem.topics || [])].join(' ').toLowerCase();
+      const haystack = [problem.title, problem.source, problem.year, problem.statement, problem.ideas, problem.walkthrough, problem.solution, problem.answer, problem.discussion, problem.curator, hintText, ...(problem.topics || [])].join(' ').toLowerCase();
+      const difficultyMatch = difficulty === 'all'
+        || (difficulty === 'none' ? !hasDifficulty(problem) : difficultyValue(problem) === Number(difficulty));
       return (!query || haystack.includes(query)) && (status === 'all' || problem.status === status) &&
-        (topic === 'all' || (problem.topics || []).includes(topic));
+        (topic === 'all' || (problem.topics || []).includes(topic)) && difficultyMatch;
     });
     filtered.sort((a, b) => {
       if (sort === 'title') return a.title.localeCompare(b.title);
-      if (sort === 'difficulty') return (Number(b.difficulty) || 0) - (Number(a.difficulty) || 0);
+      if (sort === 'difficulty' || sort === 'difficulty-asc') {
+        const da = difficultyValue(a);
+        const db = difficultyValue(b);
+        if (da === null || db === null) return (da === null) - (db === null);
+        if (da !== db) return sort === 'difficulty' ? db - da : da - db;
+        return new Date(a.createdAt || 0) - new Date(b.createdAt || 0);
+      }
       if (sort === 'created') return new Date(b.createdAt || 0) - new Date(a.createdAt || 0);
       return new Date(b.updatedAt || b.createdAt || 0) - new Date(a.updatedAt || a.createdAt || 0);
     });
@@ -435,8 +464,9 @@
   }
 
   function cardHtml(problem) {
+    const difficultyPill = hasDifficulty(problem) ? `<span class="status-pill">Difficulty ${escapeHtml(problem.difficulty)}</span>` : '';
     return `<article class="problem-card">
-      <div class="card-title"><h2>${escapeHtml(problem.title)}</h2><span class="status-pill ${statusClass(problem.status)}">${escapeHtml(problem.status || 'To solve')}</span></div>
+      <div class="card-title"><h2>${escapeHtml(problem.title)}</h2>${difficultyPill}<span class="status-pill ${statusClass(problem.status)}">${escapeHtml(problem.status || 'To solve')}</span></div>
       <button class="card-open" type="button" data-open="${escapeHtml(problem.id)}">Open problem →</button>
     </article>`;
   }
@@ -555,11 +585,12 @@
       $('yearInput').value = problem.year || '';
       $('topicsInput').value = (problem.topics || []).join(', ');
       $('statusInput').value = problem.status === 'Working' ? 'Trying' : (problem.status || 'To solve');
-      $('difficultyInput').value = problem.difficulty || '';
+      $('difficultyInput').value = hasDifficulty(problem) ? String(Number(problem.difficulty)) : '';
       $('statementInput').value = problem.statement || '';
       $('ideasInput').value = problem.ideas || '';
       $('walkthroughInput').value = problem.walkthrough || '';
       $('solutionInput').value = problem.solution || '';
+      EXTRA_FIELDS.forEach((field) => { $(`extra_${field.key}`).value = problem[field.key] || ''; });
       pendingAsyFiles = Array.isArray(problem.asyFiles) ? problem.asyFiles.map((file) => ({ ...file })) : [];
       updateAsyFilesList();
       (Array.isArray(problem.hints) ? problem.hints : (problem.hints ? [normalizeHint(problem.hints, 0)] : [])).forEach((hint, index) => {
@@ -603,6 +634,13 @@
     }
   }
 
+  function solutionLinksHtml(problem) {
+    const links = String(problem.solutionLinks || '').split(/\s+/).map(safeHttpUrl).filter(Boolean);
+    if (!links.length) return '';
+    const items = links.map((url) => `<li><a href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(url)}</a></li>`).join('');
+    return `<details class="compact-reveal"><summary>Solution links</summary><div class="compact-content markdown-content"><ul>${items}</ul></div></details>`;
+  }
+
   function openDetail(id) {
     const problem = problems.find((item) => item.id === id);
     if (!problem) return;
@@ -620,8 +658,11 @@
     document.body.style.overflow = '';
 
     const sourceUrl = safeHttpUrl(problem.sourceUrl || '');
-    const sourceMeta = [problem.source, problem.year, (problem.topics || []).join(', '), problem.difficulty ? `Difficulty ${problem.difficulty}/5` : '']
-      .filter(Boolean).map((value) => `<span>${escapeHtml(value)}</span>`).join('');
+    const sourceMeta = [
+      problem.source, problem.year, (problem.topics || []).join(', '),
+      hasDifficulty(problem) ? `Difficulty ${problem.difficulty}/${MAX_DIFFICULTY}` : '',
+      problem.curator ? `Curated by ${problem.curator}` : ''
+    ].filter(Boolean).map((value) => `<span>${escapeHtml(value)}</span>`).join('');
     const sourceDetails = problem.statement?.trim()
       ? `<details class="source-details"><summary><b>Show problem source</b></summary><pre class="source-code">${escapeHtml(problem.statement)}</pre>${sourceMeta ? `<div class="source-meta">${sourceMeta}</div>` : ''}</details>`
       : (sourceMeta
@@ -648,9 +689,12 @@
       : `<p class="no-content">There aren't any hints here yet. You can add the first one below.</p>`;
 
     const extraSections = [
+      compactSectionHtml('Answer', problem.answer, 'answer-reveal', renderContext, problem.id),
+      compactSectionHtml('Discussion', problem.discussion, 'discussion-reveal', renderContext, problem.id),
       compactSectionHtml('Walkthrough', problem.walkthrough, 'walkthrough-reveal', renderContext, problem.id),
       compactSectionHtml('Ideas', problem.ideas, 'ideas-reveal', renderContext, problem.id),
-      compactSectionHtml('Solution (TeX)', problem.solution, 'solution-reveal', renderContext, problem.id)
+      compactSectionHtml('Solution (TeX)', problem.solution, 'solution-reveal', renderContext, problem.id),
+      solutionLinksHtml(problem)
     ].filter(Boolean).join('');
 
     const statementHtml = problem.statement?.trim()
@@ -714,7 +758,10 @@
       keywords: item.querySelector('.hint-keywords-input').value.trim(),
       content: item.querySelector('.hint-content-input').value.trim()
     })).filter((hint) => hint.title || hint.keywords || hint.content);
+    const extras = Object.fromEntries(EXTRA_FIELDS.map((field) => [field.key, $(`extra_${field.key}`).value.trim()]));
     return {
+      ...existing,
+      ...extras,
       id,
       title: $('titleInput').value.trim(),
       source: $('sourceInput').value.trim(),
@@ -789,6 +836,38 @@
     }
   }
 
+  // Adds the difficulty filter, the extra editor fields and the 0-12
+  // difficulty scale without needing changes to index.html.
+  function injectUi() {
+    const levels = Array.from({ length: MAX_DIFFICULTY + 1 }, (_, level) => level);
+
+    const filter = document.createElement('select');
+    filter.id = 'difficultyFilter';
+    filter.className = 'filter-select';
+    filter.setAttribute('aria-label', 'Filter by difficulty');
+    filter.innerHTML = '<option value="all">All difficulties</option><option value="none">Not rated</option>' +
+      levels.map((level) => `<option value="${level}">Difficulty ${level}</option>`).join('');
+    elements.topic.insertAdjacentElement('afterend', filter);
+    elements.difficulty = filter;
+    ['input', 'change'].forEach((eventName) => filter.addEventListener(eventName, render));
+
+    elements.sort.insertAdjacentHTML('afterbegin', '<option value="difficulty-asc">Difficulty: easiest first</option>');
+    const hardest = elements.sort.querySelector('option[value="difficulty"]');
+    if (hardest) hardest.textContent = 'Difficulty: hardest first';
+    elements.sort.value = 'difficulty-asc';
+
+    $('difficultyInput').innerHTML = '<option value="">Not rated</option>' +
+      levels.map((level) => `<option value="${level}">${level}</option>`).join('');
+
+    const anchor = $('solutionInput').closest('label');
+    anchor.insertAdjacentHTML('beforebegin', EXTRA_FIELDS.map((field) => {
+      const control = field.rows
+        ? `<textarea id="extra_${field.key}" rows="${field.rows}" placeholder="${escapeHtml(field.placeholder)}"></textarea>`
+        : `<input id="extra_${field.key}" type="text" placeholder="${escapeHtml(field.placeholder)}">`;
+      return `<label class="field section-field"><span>${escapeHtml(field.label)}</span>${control}</label>`;
+    }).join(''));
+  }
+
   // Main interactions
   $('newProblemBtn').addEventListener('click', () => {
     elements.newPuid.focus();
@@ -822,7 +901,8 @@
     const problem = {
       id: makeId(), title: puid, source: '', sourceUrl: hyperlink, year: '',
       topics: [], status: 'To solve', difficulty: '', statement: '', hints: [],
-      ideas: '', walkthrough: '', solution: '', asyFiles: [], createdAt: now, updatedAt: now
+      ideas: '', walkthrough: '', solution: '', answer: '', discussion: '', solutionLinks: '', curator: '',
+      asyFiles: [], createdAt: now, updatedAt: now
     };
     problems.unshift(problem);
     if (saveProblems()) {
@@ -1048,5 +1128,6 @@
     }
   });
 
+  injectUi();
   render();
 })();
