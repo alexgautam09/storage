@@ -30,7 +30,7 @@
     editor: $('editorOverlay'), detail: $('detailOverlay'), hintDetail: $('hintDetailView'), form: $('problemForm'),
     importFile: $('importFile'), hintsEditor: $('hintsEditor'),
     asyFilesInput: $('asyFilesInput'), asyFilesList: $('asyFilesList'),
-    difficulty: null
+    difficultyMin: null, difficultyMax: null
   };
 
   function makeId() {
@@ -435,16 +435,27 @@
   }
 
   function getVisibleProblems() {
-    const query = elements.search.value.trim().toLowerCase();
+    let query = elements.search.value.trim().toLowerCase();
     const status = elements.status.value;
     const topic = elements.topic.value;
     const sort = elements.sort.value;
-    const difficulty = elements.difficulty ? elements.difficulty.value : 'all';
+    let lo = elements.difficultyMin && elements.difficultyMin.value !== 'any' ? Number(elements.difficultyMin.value) : null;
+    let hi = elements.difficultyMax && elements.difficultyMax.value !== 'any' ? Number(elements.difficultyMax.value) : null;
+    // Search by difficulty: type d:5, d:4-7, "difficulty 6" or "diff 4 to 7".
+    const rangeText = query.match(/\b(?:d|diff|difficulty)\s*[:=]?\s*(\d{1,2})(?:\s*(?:-|–|to)\s*(\d{1,2}))?/);
+    if (rangeText) {
+      const first = Number(rangeText[1]);
+      const second = rangeText[2] !== undefined ? Number(rangeText[2]) : first;
+      lo = Math.min(first, second);
+      hi = Math.max(first, second);
+      query = query.replace(rangeText[0], ' ').trim();
+    }
     const filtered = problems.filter((problem) => {
       const hintText = (problem.hints || []).map((hint) => [hint.title, hint.keywords, hint.content].join(' ')).join(' ');
       const haystack = [problem.title, problem.source, problem.year, problem.statement, problem.ideas, problem.walkthrough, problem.solution, problem.answer, problem.discussion, problem.curator, hintText, ...(problem.topics || [])].join(' ').toLowerCase();
-      const difficultyMatch = difficulty === 'all'
-        || (difficulty === 'none' ? !hasDifficulty(problem) : difficultyValue(problem) === Number(difficulty));
+      const level = difficultyValue(problem);
+      const difficultyMatch = (lo === null && hi === null)
+        || (level !== null && (lo === null || level >= lo) && (hi === null || level <= hi));
       return (!query || haystack.includes(query)) && (status === 'all' || problem.status === status) &&
         (topic === 'all' || (problem.topics || []).includes(topic)) && difficultyMatch;
     });
@@ -476,7 +487,7 @@
       const previous = elements.picker.value;
       const sorted = [...problems].sort((a, b) => a.title.localeCompare(b.title));
       elements.picker.innerHTML = '<option value="">Search for a problem</option>' + sorted.map((problem) =>
-        `<option value="${escapeHtml(problem.id)}">${escapeHtml(problem.title)}</option>`
+        `<option value="${escapeHtml(problem.id)}">${escapeHtml(problem.title)}${hasDifficulty(problem) ? ` · D${escapeHtml(problem.difficulty)}` : ''}</option>`
       ).join('');
       if (sorted.some((problem) => problem.id === previous)) elements.picker.value = previous;
     }
@@ -841,15 +852,23 @@
   function injectUi() {
     const levels = Array.from({ length: MAX_DIFFICULTY + 1 }, (_, level) => level);
 
-    const filter = document.createElement('select');
-    filter.id = 'difficultyFilter';
-    filter.className = 'filter-select';
-    filter.setAttribute('aria-label', 'Filter by difficulty');
-    filter.innerHTML = '<option value="all">All difficulties</option><option value="none">Not rated</option>' +
-      levels.map((level) => `<option value="${level}">Difficulty ${level}</option>`).join('');
-    elements.topic.insertAdjacentElement('afterend', filter);
-    elements.difficulty = filter;
-    ['input', 'change'].forEach((eventName) => filter.addEventListener(eventName, render));
+    const makeRange = (id, word, label) => {
+      const select = document.createElement('select');
+      select.id = id;
+      select.className = 'filter-select';
+      select.setAttribute('aria-label', label);
+      select.innerHTML = `<option value="any">${word}: any</option>` +
+        levels.map((level) => `<option value="${level}">${word}: ${level}</option>`).join('');
+      ['input', 'change'].forEach((eventName) => select.addEventListener(eventName, render));
+      return select;
+    };
+    elements.difficultyMin = makeRange('difficultyMin', 'Min difficulty', 'Minimum difficulty');
+    elements.difficultyMax = makeRange('difficultyMax', 'Max difficulty', 'Maximum difficulty');
+    elements.topic.insertAdjacentElement('afterend', elements.difficultyMax);
+    elements.topic.insertAdjacentElement('afterend', elements.difficultyMin);
+    elements.search.placeholder = 'Search… (try d:4-7 for difficulty)';
+    const browse = document.querySelector('.archive-tools');
+    if (browse) browse.open = true;
 
     elements.sort.insertAdjacentHTML('afterbegin', '<option value="difficulty-asc">Difficulty: easiest first</option>');
     const hardest = elements.sort.querySelector('option[value="difficulty"]');
