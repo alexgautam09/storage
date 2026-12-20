@@ -494,11 +494,43 @@
     const totalHints = problems.reduce((sum, problem) => sum + (problem.hints || []).filter((hint) =>
       (hint.title || '').trim() || (hint.keywords || '').trim() || (hint.content || '').trim()
     ).length, 0);
+    updateDifficultyStats();
     $('problemCount').textContent = String(problems.length);
     $('hintCount').textContent = String(totalHints);
     $('statsDate').textContent = new Date().toLocaleDateString(undefined, {
       weekday: 'short', day: 'numeric', month: 'short', year: 'numeric'
     });
+  }
+
+  function updateDifficultyStats() {
+    const box = $('difficultyStats');
+    if (!box) return;
+    const counts = Array(MAX_DIFFICULTY + 1).fill(0);
+    let unrated = 0;
+    let total = 0;
+    let sum = 0;
+    problems.forEach((problem) => {
+      const level = difficultyValue(problem);
+      if (level === null || level < 0 || level > MAX_DIFFICULTY) { unrated += 1; return; }
+      counts[level] += 1;
+      total += 1;
+      sum += level;
+    });
+    const biggest = Math.max(1, ...counts);
+    const summary = total
+      ? `<p class="statistics-note">${total} rated problems, average difficulty ${(sum / total).toFixed(1)} out of ${MAX_DIFFICULTY}${unrated ? `, ${unrated} not rated` : ''}.</p>`
+      : '<p class="statistics-note">No problems have a difficulty yet.</p>';
+    box.innerHTML = `<p><strong>Problems by difficulty</strong> (click a row to list them)</p>${summary}` +
+      counts.map((count, level) => `<button type="button" class="diff-stat-row" data-diff="${level}"><span>Difficulty ${level}</span><span class="diff-stat-bar"><span style="width:${(count / biggest * 100).toFixed(1)}%"></span></span><span class="diff-stat-count">${count}</span></button>`).join('');
+  }
+
+  function showDifficultyRange(low, high) {
+    elements.difficultyMin.value = String(low);
+    elements.difficultyMax.value = String(high);
+    const browsePanel = document.querySelector('.archive-tools');
+    if (browsePanel) browsePanel.open = true;
+    render();
+    elements.list.scrollIntoView({ behavior: 'smooth', block: 'start' });
   }
 
   function render() {
@@ -869,6 +901,44 @@
     elements.search.placeholder = 'Search… (try d:4-7 for difficulty)';
     const browse = document.querySelector('.archive-tools');
     if (browse) browse.open = true;
+
+    document.head.insertAdjacentHTML('beforeend', `<style>
+      .diff-stat-row{display:grid;grid-template-columns:110px 1fr 48px;align-items:center;gap:10px;width:100%;padding:4px 8px;border:0;border-radius:5px;background:transparent;color:inherit;text-align:left;font-size:14px;cursor:pointer}
+      .diff-stat-row:hover{background:#eef5ff}
+      .diff-stat-bar{display:block;height:10px;border-radius:5px;background:#e3e8ee;overflow:hidden}
+      .diff-stat-bar>span{display:block;height:100%;background:#1475e8}
+      .diff-stat-count{text-align:right;font-variant-numeric:tabular-nums}
+      .difficulty-search .toolbar{align-items:center}
+    </style>`);
+
+    const statsSection = document.querySelector('.statistics-section');
+    if (statsSection) {
+      const options = (selected) => levels.map((level) => `<option value="${level}"${level === selected ? ' selected' : ''}>${level}</option>`).join('');
+      const panel = document.createElement('section');
+      panel.className = 'statistics-section difficulty-search';
+      panel.innerHTML = `<h2>Search by difficulty</h2>
+        <p>List every problem between two difficulty levels (0 is easiest, ${MAX_DIFFICULTY} is hardest).</p>
+        <div class="toolbar">
+          <label>From <select id="diffSearchMin" class="filter-select">${options(4)}</select></label>
+          <label>to <select id="diffSearchMax" class="filter-select">${options(7)}</select></label>
+          <button class="button button-blue" id="diffSearchBtn" type="button">Search</button>
+        </div>`;
+      statsSection.insertAdjacentElement('beforebegin', panel);
+      panel.insertAdjacentHTML('afterend', '<hr>');
+      $('diffSearchBtn').addEventListener('click', () => {
+        const a = Number($('diffSearchMin').value);
+        const b = Number($('diffSearchMax').value);
+        showDifficultyRange(Math.min(a, b), Math.max(a, b));
+      });
+      const countList = statsSection.querySelector('ul');
+      const box = document.createElement('div');
+      box.id = 'difficultyStats';
+      (countList || statsSection).insertAdjacentElement(countList ? 'afterend' : 'beforeend', box);
+      box.addEventListener('click', (event) => {
+        const row = event.target.closest('[data-diff]');
+        if (row) showDifficultyRange(Number(row.dataset.diff), Number(row.dataset.diff));
+      });
+    }
 
     elements.sort.insertAdjacentHTML('afterbegin', '<option value="difficulty-asc">Difficulty: easiest first</option>');
     const hardest = elements.sort.querySelector('option[value="difficulty"]');
